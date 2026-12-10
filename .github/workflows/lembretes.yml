@@ -24,7 +24,7 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
       # O GitHub pausa agendamentos de repositórios sem atividade por 60 dias; isto mantém ativo.
       - name: Manter o agendamento ativo
-        if: github.event.schedule && github.run_number % 500 == 0
-        run: gh api -X PUT "/repos/${{ github.repository }}/actions/workflows/lembretes.yml/enable"
+        if: github.event_name == 'schedule'
+        run: if [ $(( ${{ github.run_number }} % 500 )) -eq 0 ]; then gh api -X PUT "/repos/${{ github.repository }}/actions/workflows/lembretes.yml/enable"; fi
         env:
           GH_TOKEN: ${{ github.token }}
