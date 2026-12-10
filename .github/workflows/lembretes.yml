@@ -1,0 +1,30 @@
+name: Lembretes do painel
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: America/Sao_Paulo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: node enviar.mjs
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          APP_URL: ${{ vars.APP_URL }}
+      # O GitHub pausa agendamentos de repositórios sem atividade por 60 dias; isto mantém ativo.
+      - name: Manter o agendamento ativo
+        if: github.event.schedule && github.run_number % 500 == 0
+        run: gh api -X PUT "/repos/${{ github.repository }}/actions/workflows/lembretes.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
