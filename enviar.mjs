@@ -19,6 +19,7 @@ const T = ymd(td), TM = ymd(tm);
 const all = async c => (await db.collection(c).get()).docs.map(d => ({ ...d.data(), id: d.id }));
 const [agenda, metas, coords, tokens] = await Promise.all(['agenda', 'metas', 'coord', 'tokens'].map(all));
 const setor = id => coords.find(c => c.id === id)?.nome || '';
+const setores = e => e.geral ? 'Geral — todos os setores' : (e.coordIds && e.coordIds.length ? e.coordIds : [e.coordId]).map(setor).filter(Boolean).join(', ');
 
 // compromissos de hoje e amanhã (inclui os que se repetem) + prazos de metas
 const evs = [];
@@ -36,7 +37,7 @@ for (const m of metas) if (!m.done && (m.prazo === T || m.prazo === TM)) evs.pus
 
 const msgs = [];
 for (const e of evs) {
-  const onde = [e.local, setor(e.coordId)].filter(Boolean).join(' · ');
+  const onde = [e.local, e.id.startsWith('meta-') ? setor(e.coordId) : setores(e)].filter(Boolean).join(' · ');
   const body = e.titulo + (onde ? ' — ' + onde : '');
   const h = e.hora ? ' às ' + e.hora : '';
   const base = `${e.id}|${e.on}|`;
