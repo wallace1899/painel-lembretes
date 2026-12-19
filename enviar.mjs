@@ -19,7 +19,31 @@ const tm = new Date(td); tm.setDate(tm.getDate() + 1);
 const T = ymd(td), TM = ymd(tm);
 
 const all = async c => (await db.collection(c).get()).docs.map(d => ({ ...d.data(), id: d.id }));
-const [agenda, metas, coords, tokens, lembretes, datasLocais] = await Promise.all(['agenda', 'metas', 'coord', 'tokens', 'lembretes', 'datas'].map(all));
+const [agenda, metas, coords, tokens, lembretes, datasLocais, portais] = await Promise.all(['agenda', 'metas', 'coord', 'tokens', 'lembretes', 'datas', 'portal'].map(all));
+
+// páginas dos coordenadores (link sem login): aplica o que eles marcaram e atualiza a página
+const respAvisos = [];
+for (const p of portais) {
+  for (const [mid, r] of Object.entries(p.resp || {})) {
+    const m = metas.find(x => x.id === mid && x.coordId === p.coordId);
+    if (!m || !r || !r.em) continue;
+    if (Date.now() - Date.parse(r.em) < 864e5) respAvisos.push({ p, m, r });
+    if (String(m.respEm || '') >= String(r.em)) continue;
+    const u = { respEm: r.em, andamento: String(r.nota || m.andamento || '').slice(0, 500) };
+    if (typeof r.done === 'boolean') { u.done = r.done; u.concluidaEm = r.done ? (m.concluidaEm || T) : null; u.feitoPor = r.done ? 'coordenador' : ''; }
+    await db.collection('metas').doc(mid).update(u); Object.assign(m, u);
+  }
+}
+const lim30 = ymd(new Date(td.getTime() - 30 * 864e5));
+for (const c of coords) {
+  if (!c.chave) continue;
+  const ms = metas.filter(m => m.coordId === c.id && (!m.done || String(m.concluidaEm || '') >= lim30))
+    .sort((a, b) => String(a.prazo || '9').localeCompare(String(b.prazo || '9')))
+    .map(m => ({ id: m.id, texto: m.texto, prazo: m.prazo || '', done: !!m.done, respEm: m.respEm || '', andamento: m.andamento || '' }));
+  const ex = portais.find(p => p.id === c.chave);
+  if (ex && JSON.stringify(ex.metas) === JSON.stringify(ms) && ex.nome === (c.nome || '') && ex.pessoa === (c.resp || '')) continue;
+  await db.collection('portal').doc(c.chave).set({ coordId: c.id, nome: c.nome || '', pessoa: c.resp || '', metas: ms, atualizado: new Date().toISOString() }, { merge: true });
+}
 const setor = id => coords.find(c => c.id === id)?.nome || '';
 const setores = e => e.geral ? 'Geral — todos os setores' : (e.coordIds && e.coordIds.length ? e.coordIds : [e.coordId]).map(setor).filter(Boolean).join(', ');
 
@@ -75,6 +99,13 @@ for (const l of lembretes) {
   if (!o || o > now || now - o > 60 * 60000) continue; // envia na hora (ou até 1h depois, se o GitHub atrasar)
   msgs.push([`${l.id}|${ymd(o)}|l`, 'Lembrete' + (l.hora ? ' · ' + l.hora : ''), l.texto, l.para === 'todos' ? null : String(l.por || '').toLowerCase()]);
 }
+
+// meta que venceu ontem (ou antes): avisa a partir das 8h para o Secretário cobrar
+if (now.getHours() >= 8) for (const m of metas) if (!m.done && m.prazo && m.prazo < T)
+  msgs.push([`venc|${m.id}|${m.prazo}`, 'Meta passou do prazo', `${m.texto} — ${setor(m.coordId)} · venceu em ${m.prazo.slice(8, 10)}/${m.prazo.slice(5, 7)}. Abra o painel para cobrar.`]);
+// coordenador atualizou pela página dele
+for (const { p, m, r } of respAvisos)
+  msgs.push([`resp|${m.id}|${r.em}`, (p.pessoa || p.nome) + (r.done === true ? ' concluiu uma meta' : r.done === false ? ' reabriu uma meta' : ' atualizou uma meta'), m.texto + (r.nota ? ' — “' + String(r.nota).slice(0, 120) + '”' : '')]);
 
 const toks = tokens.map(t => t.id);
 if (!toks.length) { console.log('Nenhum aparelho com notificações ativas.'); process.exit(0); }
