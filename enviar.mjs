@@ -1,6 +1,8 @@
 // Envia as notificações do Painel do Secretário para os celulares e computadores cadastrados.
-// Roda sozinho a cada 15 minutos pelo GitHub Actions (gratuito).
+// Roda sozinho a cada 5 minutos pelo GitHub Actions (gratuito).
 import admin from 'firebase-admin';
+import { readFileSync } from 'node:fs';
+const DATAS = JSON.parse(readFileSync(new URL('./datas.json', import.meta.url), 'utf8'));
 
 const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
 const APP_URL = (process.env.APP_URL || '').replace(/\/?$/, '/');
@@ -17,7 +19,7 @@ const tm = new Date(td); tm.setDate(tm.getDate() + 1);
 const T = ymd(td), TM = ymd(tm);
 
 const all = async c => (await db.collection(c).get()).docs.map(d => ({ ...d.data(), id: d.id }));
-const [agenda, metas, coords, tokens] = await Promise.all(['agenda', 'metas', 'coord', 'tokens'].map(all));
+const [agenda, metas, coords, tokens, lembretes, datasLocais] = await Promise.all(['agenda', 'metas', 'coord', 'tokens', 'lembretes', 'datas'].map(all));
 const setor = id => coords.find(c => c.id === id)?.nome || '';
 const setores = e => e.geral ? 'Geral — todos os setores' : (e.coordIds && e.coordIds.length ? e.coordIds : [e.coordId]).map(setor).filter(Boolean).join(', ');
 
@@ -51,6 +53,29 @@ for (const e of evs) {
   }
 }
 
+// datas comemorativas e campanha do mês: às 10h do dia
+const MD = T.slice(5);
+if (now.getHours() >= 10) {
+  const hoje = [...DATAS.fixas.filter(d => d.md === MD).map(d => d.t), ...datasLocais.filter(d => d.md === MD).map(d => d.titulo)];
+  hoje.forEach((t, i) => msgs.push([`data-${MD}-${i}|${T}|c`, 'Data comemorativa hoje', t]));
+  if (MD.endsWith('-01')) { const c = DATAS.campanhas[td.getMonth()]; if (c) msgs.push([`camp|${T}|c`, 'Começa hoje: ' + c[0], 'Campanha do mês: ' + c[1]]); }
+}
+
+// lembretes (alarmes) criados no app
+const proxima = (l, ref) => {
+  if (!l.data || !l.hora) return null;
+  const [h, m] = l.hora.split(':').map(Number); const d = parse(l.data); d.setHours(h, m, 0, 0);
+  if (!l.rep || l.rep === 'nao') return d;
+  let n = 0; while (d < ref && n < 4000) { if (l.rep === 'diario') d.setDate(d.getDate() + 1); else if (l.rep === 'semanal') d.setDate(d.getDate() + 7); else d.setMonth(d.getMonth() + 1); n++; }
+  return d;
+};
+for (const l of lembretes) {
+  if (l.done) continue;
+  const o = proxima(l, new Date(now - 60 * 60000));
+  if (!o || o > now || now - o > 60 * 60000) continue; // envia na hora (ou até 1h depois, se o GitHub atrasar)
+  msgs.push([`${l.id}|${ymd(o)}|l`, 'Lembrete' + (l.hora ? ' · ' + l.hora : ''), l.texto, l.para === 'todos' ? null : String(l.por || '').toLowerCase()]);
+}
+
 const toks = tokens.map(t => t.id);
 if (!toks.length) { console.log('Nenhum aparelho com notificações ativas.'); process.exit(0); }
 
@@ -60,13 +85,15 @@ const dead = new Set();
 let n = 0;
 for (let i = 0; i < msgs.length; i++) {
   if (ja[i].exists) continue;
-  const [key, title, body] = msgs[i];
-  const webpush = { notification: { tag: key } };
+  const [key, title, body, so] = msgs[i];
+  const alvo = so ? tokens.filter(t => String(t.email || '').toLowerCase() === so).map(t => t.id) : toks;
+  if (!alvo.length) { await enviados.doc(key).set({ em: new Date().toISOString() }); continue; }
+  const webpush = { notification: { tag: key, ...(key.endsWith('|l') ? { requireInteraction: true } : {}) } };
   if (APP_URL.startsWith('https://')) { webpush.fcmOptions = { link: APP_URL }; webpush.notification.icon = APP_URL + 'icons/icon-192.png'; }
-  const r = await admin.messaging().sendEachForMulticast({ tokens: toks, notification: { title, body }, webpush });
+  const r = await admin.messaging().sendEachForMulticast({ tokens: alvo, notification: { title, body }, webpush });
   r.responses.forEach((x, j) => {
     const c = x.error?.code || '';
-    if (!x.success && (c.includes('registration-token-not-registered') || c.includes('invalid-registration-token'))) dead.add(toks[j]);
+    if (!x.success && (c.includes('registration-token-not-registered') || c.includes('invalid-registration-token'))) dead.add(alvo[j]);
   });
   await enviados.doc(key).set({ em: new Date().toISOString() });
   n++;
